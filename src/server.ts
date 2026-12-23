@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { VeilBrowser } from './browser.js';
 import { CodexClassifier } from './classifier.js';
 import { auditBrowserSnapshot } from './audit.js';
+import { reviewCompletedSnapshot } from './review.js';
 
 const browser = new VeilBrowser(new CodexClassifier());
-const server = new McpServer({ name: 'veil-mcp', version: '0.2.0' });
+const server = new McpServer({ name: 'veil-mcp', version: '0.3.0' });
 
 function result(value: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }] };
@@ -63,6 +64,17 @@ server.registerTool('audit_browser_snapshot', {
   },
   annotations: { readOnlyHint: true },
 }, snapshot => serial(async () => result(await auditBrowserSnapshot(snapshot, new CodexClassifier()))));
+
+server.registerTool('review_completed_snapshot', {
+  description: 'Verify the source is a completed assessment review, extract a bounded sample of question structure, and measure two-model post-assessment topic review. Returns counts and model metrics.',
+  inputSchema: {
+    title: z.string().max(300),
+    url: z.string().max(4096),
+    axText: z.string().max(200_000),
+    sampleSize: z.number().int().min(1).max(12).optional(),
+  },
+  annotations: { readOnlyHint: true },
+}, ({ sampleSize, ...snapshot }) => serial(async () => result(await reviewCompletedSnapshot(snapshot, sampleSize))));
 
 for (const event of ['SIGINT', 'SIGTERM'] as const) {
   process.once(event, () => { void browser.close().finally(() => process.exit(0)); });

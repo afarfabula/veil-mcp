@@ -93,59 +93,71 @@ export class CodexClassifier implements Classifier {
 
   async classify(fields: readonly FieldDescriptor[]): Promise<unknown> {
     this.lastUsage = undefined;
-    const directory = await mkdtemp(join(tmpdir(), 'veil-model-'));
-    const schema = join(directory, 'schema.json');
-    const output = join(directory, 'result.json');
-    try {
-      await writeFile(schema, JSON.stringify(outputSchema), 'utf8');
-      const args = [
-        'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check',
-        '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'unified_exec',
-        '--disable', 'apps', '-c', 'web_search="disabled"', '-c', 'approval_policy="never"',
-        '-c', 'model_reasoning_effort="low"', '-m', this.model, '--output-schema', schema,
-        '--output-last-message', output, '--json', '-',
-      ];
-      // The callers send only known field metadata, never the field values or original page text.
-      await new Promise<void>((resolve, reject) => {
-        const child = spawn(codexExecutable(), args, { cwd: directory, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
-        // Consume usage events only; other model events are neither retained nor logged.
-        let buffered = '';
-        child.stdout.setEncoding('utf8');
-        child.stdout.on('data', (chunk: string) => {
-          buffered += chunk;
-          const lines = buffered.split('\n');
-          buffered = lines.pop() ?? '';
-          for (const line of lines) {
-            try {
-              const event = JSON.parse(line);
-              if (event.type !== 'turn.completed') continue;
-              const usage = event.usage;
-              if (Number.isFinite(usage?.input_tokens) && Number.isFinite(usage?.output_tokens)) {
-                this.lastUsage = {
-                  inputTokens: usage.input_tokens,
-                  cachedInputTokens: Number.isFinite(usage.cached_input_tokens) ? usage.cached_input_tokens : 0,
-                  outputTokens: usage.output_tokens,
-                };
-              }
-            } catch { /* Non-event output carries no usage information. */ }
-          }
-        });
-        const timeout = setTimeout(() => {
-          child.kill();
-          reject(new Error('Classifier timed out.'));
-        }, 60_000);
-        child.once('error', error => { clearTimeout(timeout); reject(error); });
-        child.once('close', code => {
-          clearTimeout(timeout);
-          if (code === 0) resolve();
-          else reject(new Error(`Classifier exited with code ${code}.`));
-        });
-        child.stdin.on('error', error => { clearTimeout(timeout); reject(error); });
-        child.stdin.end(promptFor(fields));
+    const result = await runCodexStructured(this.model, promptFor(fields), outputSchema);
+    this.lastUsage = result.usage;
+    return result.data;
+  }
+}
+
+export interface StructuredModelResult {
+  data: unknown;
+  usage?: ModelUsage;
+}
+
+export async function runCodexStructured(model: string, prompt: string, jsonSchema: object): Promise<StructuredModelResult> {
+  let modelUsage: ModelUsage | undefined;
+  const directory = await mkdtemp(join(tmpdir(), 'veil-model-'));
+  const schema = join(directory, 'schema.json');
+  const output = join(directory, 'result.json');
+  try {
+    await writeFile(schema, JSON.stringify(jsonSchema), 'utf8');
+    const args = [
+      'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check',
+      '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'unified_exec',
+      '--disable', 'apps', '-c', 'web_search="disabled"', '-c', 'approval_policy="never"',
+      '-c', 'model_reasoning_effort="low"', '-m', model, '--output-schema', schema,
+      '--output-last-message', output, '--json', '-',
+    ];
+    // Keep model sessions isolated from browser and application tools.
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(codexExecutable(), args, { cwd: directory, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+      // Consume usage events only; other model events are neither retained nor logged.
+      let buffered = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        buffered += chunk;
+        const lines = buffered.split('\n');
+        buffered = lines.pop() ?? '';
+        for (const line of lines) {
+          try {
+            const event = JSON.parse(line);
+            if (event.type !== 'turn.completed') continue;
+            const usage = event.usage;
+            if (Number.isFinite(usage?.input_tokens) && Number.isFinite(usage?.output_tokens)) {
+              modelUsage = {
+                inputTokens: usage.input_tokens,
+                cachedInputTokens: Number.isFinite(usage.cached_input_tokens) ? usage.cached_input_tokens : 0,
+                outputTokens: usage.output_tokens,
+              };
+            }
+          } catch { /* Non-event output carries no usage information. */ }
+        }
       });
-      return JSON.parse(await readFile(output, 'utf8'));
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+      const timeout = setTimeout(() => {
+        child.kill();
+        reject(new Error('Structured model call timed out.'));
+      }, 60_000);
+      child.once('error', error => { clearTimeout(timeout); reject(error); });
+      child.once('close', code => {
+        clearTimeout(timeout);
+        if (code === 0) resolve();
+        else reject(new Error(`Structured model call exited with code ${code}.`));
+      });
+      child.stdin.on('error', error => { clearTimeout(timeout); reject(error); });
+      child.stdin.end(prompt);
+    });
+    return { data: JSON.parse(await readFile(output, 'utf8')), usage: modelUsage };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 }
