@@ -22,7 +22,7 @@ test('gpt-6-luna classifies the synthetic form through the MCP server and author
   try {
     await client.connect(transport);
     const available = await client.listTools();
-    assert.deepEqual(available.tools.map(tool => tool.name).sort(), ['act', 'close_demo', 'observe', 'open_demo']);
+    assert.deepEqual(available.tools.map(tool => tool.name).sort(), ['act', 'audit_browser_snapshot', 'close_demo', 'observe', 'open_demo']);
     await call('open_demo');
     let observation = await call('observe');
     assert.equal(observation.classifier.status, 'ok');

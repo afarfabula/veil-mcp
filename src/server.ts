@@ -3,9 +3,10 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { VeilBrowser } from './browser.js';
 import { CodexClassifier } from './classifier.js';
+import { auditBrowserSnapshot } from './audit.js';
 
 const browser = new VeilBrowser(new CodexClassifier());
-const server = new McpServer({ name: 'veil-mcp', version: '0.1.0' });
+const server = new McpServer({ name: 'veil-mcp', version: '0.2.0' });
 
 function result(value: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }] };
@@ -52,6 +53,16 @@ server.registerTool('close_demo', {
   await browser.close();
   return result({ closed: true });
 }));
+
+server.registerTool('audit_browser_snapshot', {
+  description: 'Read-only privacy audit of a Browser MCP accessibility snapshot from an account or completed-results page. Returns identity redaction previews and model usage.',
+  inputSchema: {
+    title: z.string().max(300),
+    url: z.string().max(4096),
+    axText: z.string().max(200_000),
+  },
+  annotations: { readOnlyHint: true },
+}, snapshot => serial(async () => result(await auditBrowserSnapshot(snapshot, new CodexClassifier()))));
 
 for (const event of ['SIGINT', 'SIGTERM'] as const) {
   process.once(event, () => { void browser.close().finally(() => process.exit(0)); });
